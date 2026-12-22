@@ -5,6 +5,7 @@ import getpass
 import os
 import sys
 from collections.abc import Callable
+from typing import Any
 
 from .config import Provider
 
@@ -34,17 +35,20 @@ def read_masked(prompt: str) -> str:
         return getpass.getpass(prompt)
     import msvcrt
 
+    msvcrt_mod: Any = msvcrt
+    getwch: Callable[[], str] = msvcrt_mod.getwch
+
     sys.stdout.write(prompt)
     sys.stdout.flush()
     typed: list[str] = []
     while True:
-        char = msvcrt.getwch()
+        char = getwch()
         if char in ("\r", "\n"):
             break
         if char == "\x03":  # Ctrl+C
             raise KeyboardInterrupt
         if char in ("\x00", "\xe0"):  # arrow and function keys arrive as two codes: skip the second one
-            msvcrt.getwch()
+            getwch()
         elif char == "\b":  # backspace
             if typed:
                 typed.pop()
