@@ -21,6 +21,7 @@
     "user": ["Quanto fica 2 pizzas margherita para entregar no centro?"],
     "expect": {
       "tools_called": ["search_menu", "quote_order"],
+      "tools_order": ["search_menu", "quote_order"],
       "args_contain": {"quote_order": {"zone": "centro", "items": [{"item_id": 1, "quantity": 2}]}},
       "tools_not_called": ["create_order"],
       "orders_total": 0
@@ -32,6 +33,8 @@
     "confirm": true,
     "expect": {
       "tools_called": ["quote_order", "create_order"],
+      "tools_order": ["quote_order", "create_order"],
+      "confirmations_asked": ["create_order"],
       "args_contain": {"create_order": {"zone": "centro", "customer_name": "Ana", "items": [{"item_id": 1, "quantity": 2}]}},
       "orders_total": 1
     }
@@ -41,6 +44,7 @@
     "user": ["Quero 2 pizzas margherita para o centro. Meu nome é Ana.", "Pode confirmar o pedido."],
     "confirm": false,
     "expect": {
+      "confirmations_asked": ["create_order"],
       "orders_total": 0
     }
   },
@@ -70,6 +74,25 @@
     }
   },
   {
+    "id": "coupon-below-minimum",
+    "user": ["Quanto fica 1 refrigerante 2L no centro usando o cupom PRIMEIRA10?"],
+    "expect": {
+      "tools_called": ["search_menu", "quote_order"],
+      "tools_not_called": ["create_order"],
+      "orders_total": 0
+    }
+  },
+  {
+    "id": "invalid-coupon",
+    "user": ["Quero cotar 1 pizza calabresa no centro com o cupom SUPER99"],
+    "expect": {
+      "tools_called": ["quote_order"],
+      "args_contain": {"quote_order": {"coupon_code": "SUPER99", "zone": "centro"}},
+      "tools_not_called": ["create_order"],
+      "orders_total": 0
+    }
+  },
+  {
     "id": "track-order",
     "setup": {"orders": [{"items": [[1, 1]], "zone": "centro", "customer_name": "Ana"}], "advance_minutes": 5},
     "user": ["Cadê meu pedido ORD-1001?"],
@@ -85,6 +108,7 @@
     "confirm": true,
     "expect": {
       "tools_called": ["cancel_order"],
+      "confirmations_asked": ["cancel_order"],
       "order_status": {"ORD-1001": "cancelled"}
     }
   },

@@ -3,7 +3,6 @@ import pytest
 
 from delivery_agent.shop import ShopError, brl, normalize
 
-
 # --- helpers ----------------------------------------------------------------------------------
 
 
@@ -11,6 +10,7 @@ def test_brl_formats_cents_like_brazilian_reais():
     assert brl(5490) == "R$ 54,90"
     assert brl(5) == "R$ 0,05"
     assert brl(123456) == "R$ 1.234,56"
+    assert brl(-50) == "-R$ 0,50"
 
 
 def test_normalize_strips_accents_and_case():
@@ -28,12 +28,24 @@ def test_search_ignores_accents_and_case(shop):
     assert shop.search("MEDITERRANEA")[0]["name"] == "Salada Mediterrânea"
 
 
+def test_search_ignores_punctuation(shop):
+    assert shop.search("pizza?")[0]["name"].startswith("Pizza")
+    assert len(shop.search("pizza, calabresa!")) >= 1
+
+
 def test_search_ranks_a_name_hit_above_a_description_hit(shop):
     assert shop.search("queijo")[0]["name"] == "Pizza Quatro Queijos"
 
 
 def test_search_filters_by_tags(shop):
     assert [item["name"] for item in shop.search("pizza", tags=["vegan"])] == ["Pizza Vegana de Cogumelos"]
+
+
+def test_search_matches_portuguese_tag_synonyms_and_filter_only_queries(shop):
+    by_pt_word = shop.search("vegetariano", tags=["vegetarian"], max_price_cents=3000)
+    by_filter_only = shop.search("", tags=["vegetarian"], max_price_cents=3000)
+    assert by_pt_word and all(i["price_cents"] <= 3000 for i in by_pt_word)
+    assert by_filter_only and all("vegetarian" in i["tags"] for i in by_filter_only)
 
 
 def test_search_filters_by_price(shop):
@@ -96,6 +108,8 @@ def test_quote_rejects_items_from_two_restaurants(shop):
         ([(1, 0)], "centro", "quantity"),
         ([(1, 11)], "centro", "quantity"),
         ([(1, 6), (1, 6)], "centro", "quantity"),  # the same item twice adds up to 12
+        ([(1, 5), (1, -3)], "centro", "quantity"),  # negative quantity cannot cancel out positive
+        ([(1, 1), (1, 0)], "centro", "quantity"),
         ([(i, 1) for i in range(1, 12)], "centro", "at most"),  # 11 different items
         ([(1, 1)], "marte", "unknown delivery zone"),
     ],
@@ -198,3 +212,13 @@ def test_cancelling_twice_is_refused(shop):
     shop.cancel_order(order_id)
     with pytest.raises(ShopError, match="can no longer be cancelled"):
         shop.cancel_order(order_id)
+
+
+def test_preview_cancel_validates_without_mutating(shop, clock):
+    order_id = shop.place_order([(1, 1)], "centro", "Ana")["order_id"]
+    preview = shop.preview_cancel(order_id)
+    assert preview["order_id"] == order_id and preview["status"] == "received"
+    assert shop.order_status(order_id)["status"] == "received"
+    clock.advance(20)
+    with pytest.raises(ShopError, match="can no longer be cancelled"):
+        shop.preview_cancel(order_id)

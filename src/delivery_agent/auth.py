@@ -4,11 +4,25 @@ from __future__ import annotations
 import getpass
 import os
 import sys
-from typing import Callable
+from collections.abc import Callable
+
+from .config import Provider
 
 ENV_VAR = "ANTHROPIC_API_KEY"
+PROVIDER_ENV_VARS: dict[Provider, str] = {
+    "gemini": "GEMINI_API_KEY",
+    "claude": "ANTHROPIC_API_KEY",
+}
+PROVIDER_LABELS: dict[Provider, str] = {
+    "gemini": "Gemini",
+    "claude": "Anthropic",
+}
 IS_WINDOWS = os.name == "nt"
 MAX_TRIES = 3
+
+
+def env_var_for(provider: Provider) -> str:
+    return PROVIDER_ENV_VARS[provider]
 
 
 def read_masked(prompt: str) -> str:
@@ -43,10 +57,18 @@ def read_masked(prompt: str) -> str:
     return "".join(typed)
 
 
-def problem_with(key: str) -> str | None:
+def problem_with(key: str, provider: Provider = "claude") -> str | None:
     """A mistake that is easy to spot without calling the API: the key pasted twice, or some other text."""
     if any(char.isspace() for char in key):
         return "The key has spaces in it."
+    if provider == "gemini":
+        if key.count("AIza") > 1:
+            return "That looks like two keys pasted together."
+        if not key.startswith("AIza"):
+            return f"That is {len(key)} characters and does not start with AIza, so it is not a Gemini API key."
+        if len(key) < 30:
+            return f"That is only {len(key)} characters; a Gemini API key has about 39."
+        return None
     if key.count("sk-ant-") > 1:
         return "That looks like two keys pasted together."
     if not key.startswith("sk-ant-"):
@@ -56,27 +78,54 @@ def problem_with(key: str) -> str | None:
     return None
 
 
-def ensure_api_key(
-    prompt: str = "Paste your Anthropic API key once and press Enter (you will only see asterisks): ",
+def resolve_api_key(
+    provider: Provider = "claude",
+    *,
+    prompt: str | None = None,
     read_secret: Callable[[str], str] = read_masked,
-) -> bool:
-    """Make sure ANTHROPIC_API_KEY is available to this process.
+    export_to_env: bool = False,
+) -> str | None:
+    """Obtain an API key from the environment or a masked interactive prompt.
 
-    If it is already in the environment, nothing happens. Otherwise, in an interactive terminal, the key is asked
-    for with a masked prompt and kept in this process's memory only. Returns False when there is no key (not an
-    interactive terminal, an empty answer, or too many bad pastes), so the caller can explain how to set one.
+    Returns the key string (kept in memory only) or None if unavailable.
     """
-    if os.environ.get(ENV_VAR):
-        return True
+    env_var = env_var_for(provider)
+    existing = (os.environ.get(env_var) or "").strip()
+    if existing:
+        return existing
     if not sys.stdin.isatty():
-        return False
+        return None
+    label = PROVIDER_LABELS[provider]
+    actual_prompt = (
+        prompt
+        or f"Paste your {label} API key once and press Enter (you will only see asterisks): "
+    )
     for _ in range(MAX_TRIES):
-        key = read_secret(prompt).strip().strip("\"'").strip()
+        key = read_secret(actual_prompt).strip().strip("\"'").strip()
         if not key:
-            return False
-        problem = problem_with(key)
+            return None
+        problem = problem_with(key, provider=provider)
         if problem is None:
-            os.environ[ENV_VAR] = key
-            return True
+            if export_to_env:
+                os.environ[env_var] = key
+            return key
         print(f"{problem} Paste it just once and press Enter.")
-    return False
+    return None
+
+
+def ensure_api_key(
+    prompt: str | None = None,
+    read_secret: Callable[[str], str] = read_masked,
+    *,
+    provider: Provider = "claude",
+) -> bool:
+    """Backward-compatible helper that checks/prompts for the provider's API key."""
+    return (
+        resolve_api_key(
+            provider=provider,
+            prompt=prompt,
+            read_secret=read_secret,
+            export_to_env=True,
+        )
+        is not None
+    )

@@ -4,7 +4,14 @@ import json
 import pytest
 
 from delivery_agent.catalog import ZONES
-from delivery_agent.tools import TOOLS, WRITE_TOOLS, ToolError, execute_tool
+from delivery_agent.tools import (
+    TOOLS,
+    WRITE_TOOLS,
+    ToolError,
+    execute_tool,
+    format_confirmation_summary,
+    preview_write_action,
+)
 
 ITEMS = [{"item_id": 1, "quantity": 2}]  # 2 x Pizza Margherita
 ORDER = {"items": ITEMS, "zone": "centro", "customer_name": "Ana"}
@@ -58,6 +65,12 @@ def test_search_menu_filters_by_tags(shop):
     assert [item["name"] for item in result["items"]] == ["Pizza Vegana de Cogumelos"]
 
 
+def test_search_menu_works_with_tags_and_max_price_without_query(shop):
+    result = run(shop, "search_menu", {"tags": ["vegetarian"], "max_price": 30})
+    assert result["count"] >= 1
+    assert all(item["price_cents"] <= 3000 and "vegetarian" in item["tags"] for item in result["items"])
+
+
 def test_quote_order_prices_the_order(shop):
     quote = run(shop, "quote_order", {"items": ITEMS, "zone": "centro"})
     assert quote["total_cents"] == 8900
@@ -89,6 +102,9 @@ def test_results_keep_accents(shop):
         ("search_menu", {}),  # missing query
         ("search_menu", {"query": "  "}),
         ("search_menu", {"query": "pizza", "max_price": -5}),
+        ("search_menu", {"query": "pizza", "max_price": float("inf")}),
+        ("search_menu", {"query": "pizza", "max_price": float("nan")}),
+        ("search_menu", {"query": "pizza", "max_price": 0.001}),
         ("search_menu", {"query": "pizza", "max_price": True}),
         ("search_menu", {"query": "pizza", "tags": ["halal"]}),
         ("search_menu", {"query": "pizza", "tags": "vegan"}),
@@ -96,10 +112,12 @@ def test_results_keep_accents(shop):
         ("quote_order", {"items": [], "zone": "centro"}),
         ("quote_order", {"items": [{"item_id": "1", "quantity": 1}], "zone": "centro"}),
         ("quote_order", {"items": [{"item_id": 1, "quantity": 1.5}], "zone": "centro"}),
+        ("quote_order", {"items": [{"item_id": 1, "quantity": 5}, {"item_id": 1, "quantity": -3}], "zone": "centro"}),
         ("quote_order", {"items": [{"item_id": 1, "quantity": 1, "price": 1}], "zone": "centro"}),  # the model cannot set a price
         ("quote_order", {"items": ["pizza"], "zone": "centro"}),
         ("quote_order", {"items": ITEMS, "zone": ""}),
         ("quote_order", {"items": ITEMS, "zone": "centro", "coupon_code": 10}),
+        ("quote_order", {"items": ITEMS, "zone": "centro", "coupon_code": "A" * 41}),
         ("create_order", {**ORDER, "customer_name": ""}),
         ("create_order", {**ORDER, "customer_name": "x" * 61}),
         ("create_order", {"items": ITEMS, "zone": "centro"}),  # missing the name
@@ -134,3 +152,20 @@ def test_an_unknown_tool_is_a_tool_error(shop):
 def test_arguments_that_are_not_an_object_are_a_tool_error(shop):
     with pytest.raises(ToolError):
         execute_tool("search_menu", "pizza", shop)
+
+
+def test_preview_write_action_computes_authoritative_order_summary(shop):
+    summary = preview_write_action("create_order", {**ORDER, "coupon_code": "PRIMEIRA10"}, shop)
+    assert summary["restaurant"] == "Forno Doce"
+    assert summary["lines"][0]["name"] == "Pizza Margherita"
+    assert summary["total_brl"] == "R$ 80,60"
+    assert shop.order_count == 0
+    formatted = format_confirmation_summary("create_order", summary)
+    assert "Pizza Margherita" in formatted and "R$ 80,60" in formatted and "PRIMEIRA10" in formatted
+
+
+def test_preview_write_action_rejects_late_cancel_before_confirmation(shop, clock):
+    order_id = run(shop, "create_order", ORDER)["order_id"]
+    clock.advance(20)
+    with pytest.raises(ToolError, match="can no longer be cancelled"):
+        preview_write_action("cancel_order", {"order_id": order_id}, shop)

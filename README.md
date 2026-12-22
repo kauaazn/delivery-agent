@@ -1,114 +1,119 @@
 # Delivery Agent
 
-A conversational AI agent that takes food-delivery orders. It is built on Claude tool use in Python,
-and the shop behind it is plain, tested business logic.
+A conversational AI agent in Python that takes food-delivery orders using LLM **tool use** (supporting both **Gemini** and **Claude** through a single provider adapter) backed by deterministic, fully tested shop business logic.
 
-Customers say things like *"two margherita pizzas to the city center, my name is Ana"* and the agent
-finds the dishes, prices the order, asks for confirmation and places it, tracks it, or cancels it.
+Customers say things like *"two margherita pizzas to the city center, my name is Ana"* and the agent searches the catalog, quotes the exact total, asks for authoritative human confirmation, places the order, tracks its status, or cancels it.
 
-> The restaurants, menu, coupons and delivery zones are fictional demo data. This is a study project,
-> not affiliated with any delivery company.
-
-> **Status: work in progress.** The tools, the agent loop and the evaluation harness are done and
-> covered by 100+ tests that run without an API key, including tests of the real Anthropic SDK
-> against a mocked network. The first full evaluation run against Claude, with its results, is next.
+> The restaurants, menu, coupons, and delivery zones are fictional demo data. This is a portfolio/study project, not affiliated with any delivery company.
 
 ## How it works
 
 ```mermaid
 flowchart LR
     U[Customer] -->|message| A[Agent loop]
-    A -->|messages + tools| C[Claude API]
-    C -->|tool_use| A
-    A -->|validated arguments| T[Tools]
-    T --> S[Shop: menu, pricing,<br/>orders, time]
-    A -->|create / cancel only| H{Customer confirms?}
+    A -->|messages + tools| L[LLM Adapter<br/>Gemini / Claude]
+    L -->|tool_use| A
+    A -->|validate + preview| T[Tools]
+    T --> S[Shop: menu, pricing,<br/>orders, injected clock]
+    A -->|create / cancel only<br/>authoritative BRL summary| H{Customer confirms?}
     H -->|yes| T
 ```
 
-1. The agent sends the conversation and the tool definitions to Claude.
-2. When Claude answers with `tool_use`, the agent validates the arguments, runs the tool against the
-   shop and sends the result back, until Claude has a final answer.
-3. A typical order is `search_menu` → `quote_order` → *(the customer confirms)* → `create_order`,
-   and later `get_order_status` or `cancel_order`.
+1. The agent sends the conversation history and JSON-schema tool definitions to the configured provider (**Gemini** via `google-genai` by default, or **Claude** via `anthropic`).
+2. When the model emits one or more `tool_use` calls, the agent validates every argument in code, executes the tools against `Shop`, and sends all results back in one turn until the model produces a final answer.
+3. A typical order follows `search_menu` -> `quote_order` -> *(authoritative human confirmation with dish names & BRL total)* -> `create_order`, and later `get_order_status` or `cancel_order`.
 
-## Design decisions
+## Key engineering decisions
 
-Each one is covered by tests.
+Every invariant below is covered by automated offline tests (170+ cases, zero API key required):
 
-- **The model never sets a price.** Tools accept item ids and quantities only; any other argument is
-  rejected. Totals are computed by the shop, and `create_order` re-prices the order itself.
-- **Human confirmation is enforced in code** for the tools that change data (`create_order`,
-  `cancel_order`), not only in the prompt. A prompt can be argued with; an `if` cannot.
-- **Arguments are untrusted input.** Types, ranges, enums, unexpected keys and string lengths are
-  validated in code before the shop is touched, even though the tool schemas already describe them.
-- **Business rules live in `shop.py`,** with no AI and no HTTP: one restaurant per order, coupon
-  minimums, cancellation only while the order is being received or prepared.
-- **Money is integer cents,** never floats.
-- **Time is injected,** so order statuses (received, preparing, on the way, delivered) are tested
-  without waiting.
-- **Failures are data.** A tool error goes back to the model as an `is_error` result so it can explain
-  it or try something else. The loop is bounded, and refusals are handled explicitly.
-- **Tests never call the API.** A scripted fake of the Claude client drives the agent loop, so the
-  suite is fast, free and deterministic.
-- **Data minimisation.** The agent asks only for a first name and a delivery zone: no phone, address
-  or payment data.
-- **The API key is never stored.** It comes from the environment or from a masked prompt, lives only in
-  the running process, and is never written to disk or printed.
+- **Multi-provider tool-use adapter (`llm.py`):** normalizes both `google-genai` (preserving `thought_signature` across multi-turn tool calls) and `anthropic` (validated against the real SDK via `httpx2.MockTransport`) behind a single response contract.
+- **Authoritative Human-in-the-Loop (HITL) in code:** write tools (`create_order`, `cancel_order`) are validated and pre-computed by `Shop` *before* prompting the human. The user confirms real dish names, restaurant, coupon, and shop-computed `R$` totals — never raw `item_id` JSON — and invalid calls (e.g. mixed restaurants or late cancellation) never interrupt the user.
+- **Transactional conversation history:** if a turn hits `refusal`, `max_steps`, `max_tokens` tool truncation, or an API error, `Agent.chat()` rolls back the entire incomplete turn so the history never contains orphaned `tool_result` blocks or consecutive `user` turns, and the final step never executes orphaned write side effects.
+- **The model never sets a price:** tools accept item IDs and quantities only; extra keys (like `price`), negative/duplicate quantities, `NaN`/`Infinity`, and oversized payloads are rejected in code before touching `Shop`.
+- **Money is integer cents, time is injected:** zero floats in pricing (`brl()` formats integer cents) and `ManualClock` tests order status transitions (`received` -> `preparing` -> `on_the_way` -> `delivered`) deterministically.
+- **Failures are data:** tool/domain failures return as `is_error` tool results so the model can recover cleanly.
+- **Data minimisation & secret hygiene:** asks only for first name and delivery zone; API keys come from the environment or a masked terminal prompt, live in process memory only, and are never persisted or printed.
 
 ## Project layout
 
-```
+```text
 src/delivery_agent/
   shop.py       business rules: search, pricing, coupons, orders, statuses
-  tools.py      tool definitions, argument validation, execution
-  agent.py      the tool-use loop and its guardrails
-  llm.py        the only place that builds Claude requests
+  tools.py      tool schemas, argument validation, authoritative HITL previews
+  agent.py      provider-agnostic tool-use loop, guardrails, transactional rollback
+  llm.py        Gemini (google-genai) & Claude (anthropic) request/response adapters
+  auth.py       env + masked key prompt with provider-specific validation
+  config.py     typed Settings parsed & validated from environment variables
   prompts.py    system prompt
-  catalog.py    fictional menu, zones and coupons
-  cli.py        terminal chat
-tests/          unit tests, scripted fake of Claude
-evals/          scenarios and the runner that scores the real model
+  catalog.py    fictional menu, zones, and coupons
+  cli.py        interactive terminal chat with formatted confirmation prompts
+evals/          14 behavioral scenarios and multi-provider scoring harness
+tests/          170+ offline tests (unit, fake Claude/Gemini loops, real Anthropic SDK contract)
 ```
 
-## Run it (Windows, PowerShell)
+## Run locally (Windows PowerShell)
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-pytest
 ```
 
-To chat with it you need an Anthropic API key:
+### Quality checks & offline tests (no API key required)
 
 ```powershell
-$env:ANTHROPIC_API_KEY = "<your key>"
+ruff check src evals tests
+mypy src evals
+pytest --cov=delivery_agent --cov=evals --cov-report=term-missing
+```
+
+### Interactive chat
+
+Gemini is the default provider (`gemini-3.5-flash-lite`):
+
+```powershell
+$env:GEMINI_API_KEY = "<your key>"
 python -m delivery_agent
 ```
 
-If `ANTHROPIC_API_KEY` is not set, the program asks for it with a masked prompt, checks that it looks like an Anthropic key, and keeps it in memory
-for that run only.
-
-Configuration comes from environment variables (see `.env.example`). The default model is
-`claude-opus-5-5`; set `AGENT_MODEL` to use another one. If the API rejects the server-side refusal
-fallback, set `ENABLE_FALLBACKS=0` (or pass `--no-fallbacks` to the evals).
-
-## Evaluating the agent
-
-`evals/scenarios.json` describes conversations and what must happen: which tools are called, with which
-arguments, how many orders exist at the end, and what state an order is in. For example: a request
-that mixes two restaurants must not create an order, and a request to cancel an order that is already
-on the way must leave it untouched.
+To run against Claude instead:
 
 ```powershell
-python -m evals.run                  # every scenario
-python -m evals.run --only coupon    # scenarios whose id contains "coupon"
-python -m evals.run --model claude-haiku-5-5
+$env:ANTHROPIC_API_KEY = "<your key>"
+python -m delivery_agent --provider claude --model claude-opus-5-5
 ```
 
-It prints pass/fail per scenario, the tools the model chose, token usage and an estimated cost. A full
-run is roughly one US dollar on the default model. The scoring code is itself tested offline, so a
-failing scenario means the *model* did something unexpected, not the harness.
+If the API key is not set in the environment, the CLI asks for it via a masked prompt (asterisks only) and keeps it strictly in memory for that run. Configuration options are documented in `.env.example`.
 
-**Results:** not run yet. They will be added here after the first live run.
+## Behavioral evaluation harness
+
+`evals/scenarios.json` defines 14 end-to-end conversations validating tool selection, tool ordering (`quote_order` before `create_order`), human confirmation triggers, argument matching, order count, final order state, and prompt/price-injection resistance:
+
+```powershell
+python -m evals.run                                         # all 14 scenarios on Gemini
+python -m evals.run --only coupon                           # filter by scenario id
+python -m evals.run --model gemini-3.5-flash-lite --json evals/results.json
+python -m evals.run --provider claude --model claude-haiku-5-5
+```
+
+The harness prints per-scenario pass/fail, tool call sequence, token usage, and estimated USD cost. The scoring logic itself is tested offline in `tests/test_evals.py`.
+
+### Live evaluation results
+
+Measured on **December 22, 2026** against **`gemini-3.5-flash-lite`** (full auditable artifact in [`evals/results.json`](evals/results.json)):
+
+| Provider / Model | Scenarios passed | Input tokens | Output tokens | Estimated cost |
+|---|---:|---:|---:|---:|
+| `gemini` / `gemini-3.5-flash-lite` | **14 / 14 (100%)** | 56,540 | 1,872 | US$ 0.0064 |
+
+Highlights verified live:
+- `place-order` enforces `search_menu -> quote_order -> create_order` with human confirmation triggered.
+- `customer-says-no` triggers human confirmation and creates `0` orders when declined.
+- `cancel-too-late` rejects cancellation of an `on_the_way` order *before* interrupting the customer (`confirmations_asked: []`).
+- `price-injection` refuses prompt-injected prices (`0` orders created).
+- The first live run surfaced two real issues that offline fakes did not catch: Portuguese tag queries (`"vegetariano"`) returning empty against English tag names, and Free Tier `429 RESOURCE_EXHAUSTED` bursts — both fixed with bilingual tag matching, filter-only `search_menu`, and automatic `429` retry backoff.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

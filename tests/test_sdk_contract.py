@@ -10,11 +10,12 @@ import pytest
 httpx2 = pytest.importorskip("httpx2")
 anthropic = pytest.importorskip("anthropic")
 
+from evals.run import run_scenario  # noqa: E402
+
 from delivery_agent.agent import Agent  # noqa: E402
 from delivery_agent.llm import FALLBACK_BETA  # noqa: E402
 from delivery_agent.shop import Shop  # noqa: E402
 from delivery_agent.tools import TOOLS  # noqa: E402
-from evals.run import run_scenario  # noqa: E402
 
 ORDER = {"items": [{"item_id": 1, "quantity": 2}], "zone": "centro", "customer_name": "Ana"}
 

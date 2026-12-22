@@ -8,8 +8,17 @@ from __future__ import annotations
 TAGS = {"vegan", "vegetarian", "gluten_free", "spicy"}
 
 
-def _item(item_id: int, restaurant: str, category: str, name: str, description: str, price_cents: int, *tags: str) -> dict:
-    assert set(tags) <= TAGS, f"unknown tag in item {item_id}"
+def _item(
+    item_id: int,
+    restaurant: str,
+    category: str,
+    name: str,
+    description: str,
+    price_cents: int,
+    *tags: str,
+) -> dict:
+    if not set(tags) <= TAGS:
+        raise ValueError(f"unknown tag in item {item_id}")
     return {
         "id": item_id, "restaurant": restaurant, "category": category, "name": name,
         "description": description, "price_cents": price_cents, "tags": sorted(tags),
